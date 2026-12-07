@@ -7,6 +7,7 @@ const items = [
   { to: "/sport",   label: "Sport",     icon: "🏃" },
   { to: "/sleep",   label: "Sen",       icon: "🌙" },
   { to: "/analysis",label: "Analiza",   icon: "📈" },
+  { to: "/environment", label: "Środowisko", icon: "🌡️" },
   { to: "/data",    label: "Dane",      icon: "⌚" },
 ];
 

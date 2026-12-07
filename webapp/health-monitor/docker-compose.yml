@@ -66,6 +66,53 @@ services:
       - sync_data:/data
       - ./miband_imports:/data/miband_imports
       - ./survey_imports:/data/survey_imports
+      - ./pressure_imports:/data/pressure_imports
+    depends_on:
+      db:
+        condition: service_healthy
+
+  # Czujnik BME280 na I²C — tylko na Raspberry Pi (COMPOSE_PROFILES=sensors w .env),
+  # bo na komputerze bez /dev/i2c-1 kontener nie wystartuje.
+  sensors:
+    build: ./sensors
+    container_name: health_sensors
+    restart: unless-stopped
+    profiles: ["sensors"]
+    devices:
+      - /dev/i2c-1:/dev/i2c-1
+    environment:
+      DATABASE_URL: postgresql://health:${DB_PASSWORD:-changeme}@db:5432/health
+      SENSOR_NAME: bme280
+      I2C_BUS: "1"
+      I2C_ADDRESS: "0x76"
+      SENSOR_INTERVAL_S: "60"
+    depends_on:
+      db:
+        condition: service_healthy
+
+  # Jednorazowe wypełnienie tabeli environment danymi SYMULOWANYMI (sensor='bme280-sim'):
+  #   docker compose run --rm sensors-sim
+  sensors-sim:
+    build: ./sensors
+    profiles: ["sim"]
+    entrypoint: ["python", "simulate_history.py"]
+    environment:
+      DATABASE_URL: postgresql://health:${DB_PASSWORD:-changeme}@db:5432/health
+    depends_on:
+      db:
+        condition: service_healthy
+
+  # Testy automatyczne modułów w Pythonie (pytest). Testy API tworzą osobną bazę
+  # health_test w tym samym serwerze PostgreSQL, więc dane aplikacji są nietknięte:
+  #   docker compose run --rm tests
+  tests:
+    build:
+      context: .
+      dockerfile: tests/Dockerfile
+    profiles: ["tests"]
+    environment:
+      ADMIN_DATABASE_URL: postgresql://health:${DB_PASSWORD:-changeme}@db:5432/health
+      TEST_DATABASE_URL: postgresql://health:${DB_PASSWORD:-changeme}@db:5432/health_test
     depends_on:
       db:
         condition: service_healthy

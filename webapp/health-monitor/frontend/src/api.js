@@ -11,7 +11,7 @@ async function request(path, opts = {}) {
 }
 
 export const api = {
-  getSummary: ()           => request("/summary"),
+  getSummary: (p = {})     => request("/summary?" + new URLSearchParams(p)),
   getMetrics: (p)          => request("/metrics?" + new URLSearchParams(p)),
   postMetrics: (body)      => request("/metrics", { method: "POST", body: JSON.stringify(body) }),
   getSurveys: (limit = 60) => request(`/surveys?limit=${limit}`),
@@ -27,4 +27,7 @@ export const api = {
   getCorrelation: (p = {})     => request("/analysis/correlation?" + new URLSearchParams(p)),
   getTrainingRecovery: (p = {}) => request("/analysis/training-recovery?" + new URLSearchParams(p)),
   getSyncStatus: ()         => request("/sync-status"),
+  getEnvironmentLatest: ()        => request("/environment/latest"),
+  getEnvironment: (p = {})        => request("/environment?" + new URLSearchParams(p)),
+  getEnvironmentNightly: (p = {}) => request("/environment/nightly?" + new URLSearchParams(p)),
 };

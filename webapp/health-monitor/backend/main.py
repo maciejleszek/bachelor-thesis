@@ -1,8 +1,9 @@
 from fastapi import FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from typing import Optional
 from datetime import date, datetime
+import datetime as datetime_module
 import databases
 import json
 import os
@@ -31,11 +32,14 @@ async def shutdown():
 # ── Schemas ──────────────────────────────────────────────────────────────────
 
 class SurveyIn(BaseModel):
-    date: Optional[date] = None
-    sam_valence: Optional[int] = None
-    sam_arousal: Optional[int] = None
-    sam_dominance: Optional[int] = None
-    vas_stress: Optional[int] = None
+    # Zakresy jak w CHECK w init.sql — wartość spoza nich daje 422 zamiast błędu bazy
+    # Typ podany jako datetime.date: przy samym `date` Pydantic brał nazwę pola (domyślnie
+    # None) za typ i odrzucał każdą ankietę z datą kodem 422
+    date: Optional[datetime_module.date] = None
+    sam_valence: Optional[int] = Field(None, ge=0, le=9)
+    sam_arousal: Optional[int] = Field(None, ge=0, le=9)
+    sam_dominance: Optional[int] = Field(None, ge=0, le=9)
+    vas_stress: Optional[int] = Field(None, ge=0, le=100)
     notes: Optional[str] = None
 
 class BloodPressureIn(BaseModel):
@@ -355,26 +359,69 @@ async def get_activity_details(activity_id: int):
 # ── Summary for dashboard ─────────────────────────────────────────────────────
 
 @app.get("/summary")
-async def get_summary():
-    """Last 7 days aggregated summary for dashboard cards."""
+async def get_summary(end: Optional[date] = None):
+    """Podsumowanie 7 dni kończących się w dniu `end` (domyślnie dziś) dla kart dashboardu.
+    Jeden wiersz na dzień, pole po polu: wartość z Garmina, a gdy jej brak — z Mi Banda.
+    Garmin zapisuje brak pomiaru stresu jako -1/-2, więc ujemny stres to NULL."""
+    params = {"end": end or date.today()}
     metrics = await database.fetch_all(
-        """SELECT date, source, avg_hr, resting_hr, hrv, spo2, steps,
-                  avg_stress, sleep_total_min, sleep_deep_min, sleep_score
-           FROM daily_metrics
-           WHERE date >= CURRENT_DATE - 7
-           ORDER BY date DESC""",
+        """WITH d AS (
+               SELECT *, CASE WHEN avg_stress >= 0 THEN avg_stress END AS stress_ok,
+                         CASE WHEN max_stress >= 0 THEN max_stress END AS max_stress_ok
+               FROM daily_metrics
+               WHERE date > CAST(:end AS DATE) - 7 AND date <= CAST(:end AS DATE)
+           )
+           SELECT COALESCE(g.date, m.date) AS date,
+                  CASE WHEN g.date IS NOT NULL THEN 'garmin' ELSE 'miband' END AS source,
+                  COALESCE(g.avg_hr, m.avg_hr)                   AS avg_hr,
+                  COALESCE(g.resting_hr, m.resting_hr)           AS resting_hr,
+                  COALESCE(g.hrv, m.hrv)                         AS hrv,
+                  COALESCE(g.spo2, m.spo2)                       AS spo2,
+                  COALESCE(g.steps, m.steps)                     AS steps,
+                  COALESCE(g.stress_ok, m.stress_ok)             AS avg_stress,
+                  COALESCE(g.max_stress_ok, m.max_stress_ok)     AS max_stress,
+                  COALESCE(g.sleep_total_min, m.sleep_total_min) AS sleep_total_min,
+                  COALESCE(g.sleep_deep_min, m.sleep_deep_min)   AS sleep_deep_min,
+                  COALESCE(g.sleep_score, m.sleep_score)         AS sleep_score
+           FROM (SELECT * FROM d WHERE source = 'garmin') g
+           FULL JOIN (SELECT * FROM d WHERE source = 'miband') m ON m.date = g.date
+           ORDER BY 1 DESC""",
+        params,
     )
     surveys = await database.fetch_all(
-        "SELECT * FROM surveys WHERE date >= CURRENT_DATE - 7 ORDER BY date DESC"
+        """SELECT * FROM surveys
+           WHERE date > CAST(:end AS DATE) - 7 AND date <= CAST(:end AS DATE)
+           ORDER BY date DESC""",
+        params,
     )
     bp = await database.fetch_all(
-        "SELECT * FROM blood_pressure WHERE measured_at >= NOW() - INTERVAL '7 days' ORDER BY measured_at DESC LIMIT 10"
+        """SELECT * FROM blood_pressure
+           WHERE measured_at < (CAST(:end AS DATE) + 1)::timestamptz
+             AND measured_at >= (CAST(:end AS DATE) - 6)::timestamptz
+           ORDER BY measured_at DESC LIMIT 10""",
+        params,
     )
     return {
         "metrics": [dict(r) for r in metrics],
         "surveys": [dict(r) for r in surveys],
         "blood_pressure": [dict(r) for r in bp],
     }
+
+# Czyszczenie dziennych metryk przed analizą (rozdz. 8.1 pracy): zero tam, gdzie
+# nie ma sensu, i ujemny stres (Garmin zapisuje -1/-2 jako brak pomiaru) to brak
+# danych; wartości niemożliwe fizjologicznie oraz noce krótsze niż 3 h są pomijane.
+CLEAN_METRICS_SQL = """
+    SELECT DISTINCT ON (date)
+           date,
+           CASE WHEN hrv > 0 THEN hrv END                                 AS hrv,
+           CASE WHEN resting_hr BETWEEN 30 AND 120 THEN resting_hr END    AS resting_hr,
+           CASE WHEN sleep_total_min >= 180 THEN sleep_score END          AS sleep_score,
+           CASE WHEN sleep_total_min >= 180 THEN sleep_total_min END      AS sleep_total_min,
+           CASE WHEN spo2 BETWEEN 80 AND 100 THEN spo2 END                AS spo2,
+           CASE WHEN avg_stress >= 0 THEN avg_stress END                  AS avg_stress
+    FROM daily_metrics
+    ORDER BY date, (source = 'garmin') DESC
+"""
 
 # ── Analiza korelacji stresu z metrykami fizjologicznymi ───────────────────────
 
@@ -402,11 +449,7 @@ async def get_correlation(days: Optional[int] = Query(None, le=3650)):
             metrics_daily AS (
                 -- Jeśli dzień ma dane z obu opasek, preferujemy Garmina
                 -- (więcej metryk, np. HRV), w innym wypadku bierzemy Mi Band.
-                SELECT DISTINCT ON (date)
-                       date, hrv, resting_hr, sleep_score, sleep_total_min,
-                       spo2, avg_stress
-                FROM daily_metrics
-                ORDER BY date, (source = 'garmin') DESC
+                {CLEAN_METRICS_SQL}
             )
             SELECT sd.date, sd.vas_stress, sd.sam_valence, sd.sam_arousal,
                    md.hrv, md.resting_hr, md.sleep_score, md.sleep_total_min,
@@ -460,10 +503,7 @@ async def get_training_recovery(days: Optional[int] = Query(None, le=3650)):
                 GROUP BY date
             ),
             metrics_daily AS (
-                SELECT DISTINCT ON (date)
-                       date, sleep_score, resting_hr, hrv
-                FROM daily_metrics
-                ORDER BY date, (source = 'garmin') DESC
+                {CLEAN_METRICS_SQL}
             ),
             survey_daily AS (
                 SELECT date, AVG(vas_stress) AS vas_stress
@@ -501,3 +541,60 @@ async def get_training_recovery(days: Optional[int] = Query(None, le=3650)):
         correlations[metric] = {"r": r, "n": len(xs)}
 
     return {"pairs": pairs, "correlations": correlations}
+
+# ── Środowisko (BME280) ───────────────────────────────────────────────────────
+
+@app.get("/environment/latest")
+async def get_environment_latest():
+    """Ostatni odczyt czujnika (dowolne źródło: 'bme280' lub symulowane 'bme280-sim')."""
+    row = await database.fetch_one(
+        "SELECT sensor, ts, temperature, humidity, pressure FROM environment ORDER BY ts DESC LIMIT 1"
+    )
+    return dict(row) if row else None
+
+@app.get("/environment")
+async def get_environment(night: Optional[date] = None):
+    """Odczyty z doby 12:00–12:00 (Europe/Warsaw) wokół nocy kończącej się rano dnia `night`.
+    Bez parametru — noc ostatniego odczytu. Zwraca też granice nocy 23:00–7:00 do zacienienia wykresu."""
+    if night is None:
+        last = await database.fetch_val(
+            """SELECT ((MAX(ts) AT TIME ZONE 'Europe/Warsaw') - INTERVAL '12 hours 1 second')::date + 1
+               FROM environment"""
+        )
+        if last is None:
+            return {"night": None, "night_start": None, "night_end": None, "readings": []}
+        night = last
+    bounds = await database.fetch_one(
+        """SELECT ((CAST(:night AS DATE) - 1) + TIME '12:00') AT TIME ZONE 'Europe/Warsaw' AS win_start,
+                  (CAST(:night AS DATE) + TIME '12:00') AT TIME ZONE 'Europe/Warsaw'       AS win_end,
+                  ((CAST(:night AS DATE) - 1) + TIME '23:00') AT TIME ZONE 'Europe/Warsaw' AS night_start,
+                  (CAST(:night AS DATE) + TIME '07:00') AT TIME ZONE 'Europe/Warsaw'       AS night_end""",
+        {"night": night},
+    )
+    rows = await database.fetch_all(
+        """SELECT sensor, ts, temperature, humidity, pressure FROM environment
+           WHERE ts >= :start AND ts < :end ORDER BY ts""",
+        {"start": bounds["win_start"], "end": bounds["win_end"]},
+    )
+    return {
+        "night": night,
+        "night_start": bounds["night_start"],
+        "night_end": bounds["night_end"],
+        "readings": [dict(r) for r in rows],
+    }
+
+@app.get("/environment/nightly")
+async def get_environment_nightly(days: int = Query(90, le=3650), end: Optional[date] = None):
+    """Agregaty nocne z widoku environment_nightly — `days` nocy kończących się na `end`
+    (domyślnie ostatnia noc z danymi, żeby historia była widoczna także po przerwie)."""
+    if end is None:
+        end = await database.fetch_val("SELECT MAX(date) FROM environment_nightly")
+        if end is None:
+            return []
+    rows = await database.fetch_all(
+        """SELECT * FROM environment_nightly
+           WHERE date > CAST(:end AS DATE) - CAST(:days AS INTEGER) AND date <= CAST(:end AS DATE)
+           ORDER BY date""",
+        {"end": end, "days": days},
+    )
+    return [dict(r) for r in rows]

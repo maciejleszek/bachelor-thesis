@@ -280,7 +280,7 @@ export default function Analysis() {
             <div className="chart-wrap">
               <div className="card-title">Stres (VAS) vs {metricLabel(metric)}</div>
               <ResponsiveContainer width="100%" height={220}>
-                <ComposedChart margin={{ top: 4, right: 4, bottom: 4, left: -20 }}>
+                <ComposedChart margin={{ top: 4, right: 4, bottom: 4, left: 10 }}>
                   <CartesianGrid strokeDasharray="3 3" stroke="var(--border)" />
                   <XAxis dataKey="x" type="number" name="Stres" domain={[0, 100]}
                     tick={{ fill: "var(--muted)", fontSize: 11 }} />
@@ -379,7 +379,7 @@ export default function Analysis() {
                 <div className="chart-wrap">
                   <div className="card-title">Obciążenie treningowe vs {recoveryLabel(recoveryMetric)}</div>
                   <ResponsiveContainer width="100%" height={220}>
-                    <ComposedChart margin={{ top: 4, right: 4, bottom: 4, left: -20 }}>
+                    <ComposedChart margin={{ top: 4, right: 4, bottom: 4, left: 10 }}>
                       <CartesianGrid strokeDasharray="3 3" stroke="var(--border)" />
                       <XAxis dataKey="x" type="number" name="Obciążenie"
                         tick={{ fill: "var(--muted)", fontSize: 11 }} />

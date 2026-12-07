@@ -69,6 +69,63 @@ Wyeksportuj dane ze strony [account.xiaomi.com](https://account.xiaomi.com)
 zaimportuje (skanowanie co 2h + o 23:50). Raz przetworzony plik nie jest
 importowany ponownie.
 
+## Czujnik środowiskowy BME280 (Raspberry Pi)
+
+Usługa `sensors` co 60 s odczytuje temperaturę, wilgotność i ciśnienie
+z BME280 na I²C (adres `0x76`, tryb wymuszony z nadpróbkowaniem T×2, P×16,
+H×1) i zapisuje je do tabeli `environment`. Wartość spoza zakresu pracy
+czujnika trafia do bazy jako NULL, a przy niedostępnej bazie odczyty czekają
+w buforze w pamięci (do 7 dni). Kontener dostaje tylko `/dev/i2c-1`, bez
+trybu privileged. Agregaty nocne (23:00–7:00, przypisane do daty poranka)
+daje widok `environment_nightly`, a w aplikacji — zakładka „Środowisko”.
+
+Na Raspberry Pi (I²C włączone w `raspi-config`):
+
+```bash
+echo "COMPOSE_PROFILES=sensors" >> .env
+docker compose up -d --build
+```
+
+Na komputerze bez `/dev/i2c-1` usługa jest pomijana (profil `sensors`).
+
+Istniejąca baza sprzed tej zmiany wymaga jednorazowej migracji:
+
+```bash
+docker compose exec -T db psql -U health -d health < backend/migrations/001_environment_bme280.sql
+```
+
+### Dane symulowane
+
+Do testów i zrzutów ekranu tabelę można wypełnić danymi **symulowanymi**
+co 1 min (10.01–03.05.2026). Trafiają one pod `sensor='bme280-sim'`, więc
+nie mieszają się z prawdziwymi odczytami, a zakładka „Środowisko” oznacza
+je jako symulowane:
+
+```bash
+docker compose run --rm sensors-sim              # zapis do bazy
+docker compose run --rm sensors-sim --dry-run    # tylko statystyki
+```
+
+## Testy automatyczne
+
+Moduły w Pythonie testuje pytest (38 testów): API backendu na prawdziwym
+PostgreSQL, parsery importu (Mi Fitness, Garmin, ankiety, ciśnienie) i usługę
+czujnika BME280. Testy API zakładają osobną bazę `health_test` w tym samym
+serwerze, więc dane aplikacji pozostają nietknięte:
+
+```bash
+docker compose run --rm tests                      # wszystkie testy Pythona
+docker compose run --rm tests pytest backend/tests # tylko API
+```
+
+Frontend testują Jest i React Testing Library (17 testów: komponenty, strony,
+klient API):
+
+```bash
+docker compose build frontend
+docker compose run --rm --no-deps -e CI=true frontend npm test -- --watchAll=false
+```
+
 ## Aplikacja mobilna (Flutter)
 
 `mobile/` to natywny klient (Android/iOS) w Flutterze/Dart, 1:1 do stron
@@ -98,6 +155,7 @@ względem frontendu webowego: [docs/dokumentacja_techniczna.md](docs/dokumentacj
 - `frontend/` — React (CRA), dev server na porcie 3000
 - `mobile/` — klient mobilny (Flutter) na ten sam backend, zobacz [mobile/README.md](mobile/README.md)
 - `sync/` — pobieranie danych z Garmin/Mi Band do Postgresa
+- `sensors/` — odczyt BME280 (I²C) do tabeli `environment` + generator danych symulowanych
 - `nginx/` — reverse proxy, jedyny publiczny port (80): `/` → frontend, `/api/` → backend
 
 ## Dokumentacja

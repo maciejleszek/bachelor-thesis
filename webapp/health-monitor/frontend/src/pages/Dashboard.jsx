@@ -38,22 +38,29 @@ const CustomTooltip = ({ active, payload, label }) => {
 export default function Dashboard() {
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
+  const [end, setEnd] = useState("");   // pusty = dziś
 
   function load() {
-    return api.getSummary().then(setData).catch(() => {});
+    return api.getSummary(end ? { end } : {}).then(setData).catch(() => {});
   }
 
   useEffect(() => {
     load().finally(() => setLoading(false));
-  }, []);
+  }, [end]);
 
   useInterval(load, REFRESH_MS);
 
   if (loading) return <div className="empty">Ładowanie…</div>;
 
-  // Latest entry (prefer garmin, fallback miband)
+  // Karty: dla każdego parametru ostatnia dostępna wartość z 7 dni (API łączy już
+  // Garmina z Mi Bandem w jeden wiersz na dzień, najnowszy dzień jest pierwszy)
   const metrics = data?.metrics || [];
-  const latest = metrics.find(m => m.source === "garmin") || metrics[0] || {};
+  const latest = {};
+  for (const m of metrics) {
+    for (const [k, v] of Object.entries(m)) {
+      if (latest[k] == null && v != null) latest[k] = v;
+    }
+  }
   const latestSurvey = data?.surveys?.[0] || {};
   const latestBP = data?.blood_pressure?.[0] || {};
 
@@ -73,6 +80,14 @@ export default function Dashboard() {
   return (
     <div className="page">
       <div className="page-title">Dashboard 📊</div>
+
+      <div style={{ display: "flex", gap: 10, alignItems: "center", marginBottom: "var(--gap)" }}>
+        <span style={{ color: "var(--muted)", fontSize: "0.85rem" }}>Stan na dzień</span>
+        <input type="date" value={end} onChange={e => setEnd(e.target.value)}
+          style={{ background: "var(--surface2)", border: "1px solid var(--border)", borderRadius: 8,
+                   color: "var(--text)", fontFamily: "inherit", fontSize: "0.9rem",
+                   padding: "8px 10px", flex: 1 }} />
+      </div>
 
       {/* ── Metric cards ── */}
       <div className="metric-grid">

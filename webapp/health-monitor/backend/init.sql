@@ -71,14 +71,47 @@ CREATE TABLE IF NOT EXISTS activities (
 CREATE INDEX IF NOT EXISTS idx_activities_sport_type ON activities (sport_type);
 CREATE INDEX IF NOT EXISTS idx_activities_start_time ON activities (start_time);
 
--- Dane środowiskowe (RPi + BME280)
+-- Dane środowiskowe z sypialni (RPi + BME280, usługa sensors), odczyt co 60 s.
+-- sensor: 'bme280' dla czujnika, 'bme280-sim' dla danych symulowanych
+-- (simulate_history.py). Wartość spoza zakresu pracy czujnika = NULL.
 CREATE TABLE IF NOT EXISTS environment (
-    id          SERIAL PRIMARY KEY,
-    recorded_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    temperature NUMERIC(4,1),
-    humidity    NUMERIC(4,1),
-    co2_ppm     INTEGER
+    sensor      VARCHAR(32) NOT NULL,
+    ts          TIMESTAMPTZ NOT NULL,
+    temperature NUMERIC(4,1),   -- °C
+    humidity    NUMERIC(4,1),   -- % RH
+    pressure    NUMERIC(6,1),   -- hPa
+    PRIMARY KEY (sensor, ts)
 );
+
+-- Agregaty nocne (23:00–7:00 czasu Europe/Warsaw), noc przypisana do daty
+-- poranka — tak samo jak sen w daily_metrics. Przesunięcie o 1 h sprawia,
+-- że 23:00–23:59 trafia już na datę następnego dnia.
+CREATE OR REPLACE VIEW environment_nightly AS
+SELECT n.*,
+       -- Oczekiwana liczba odczytów minutowych wynika z rzeczywistej długości nocy
+       -- (przy zmianie czasu 420 albo 540 zamiast 480 minut)
+       e.n_expected,
+       n.n_readings >= 0.9 * e.n_expected AS complete
+FROM (
+    SELECT
+        sensor,
+        ((ts AT TIME ZONE 'Europe/Warsaw') + INTERVAL '1 hour')::date AS date,
+        ROUND(AVG(temperature), 1) AS temp_mean,
+        MIN(temperature)           AS temp_min,
+        MAX(temperature)           AS temp_max,
+        ROUND(AVG(humidity), 1)    AS rh_mean,
+        ROUND(AVG(pressure), 1)    AS p_mean,
+        COUNT(*)                   AS n_readings
+    FROM environment
+    WHERE (ts AT TIME ZONE 'Europe/Warsaw')::time >= TIME '23:00'
+       OR (ts AT TIME ZONE 'Europe/Warsaw')::time <  TIME '07:00'
+    GROUP BY sensor, date
+) n
+CROSS JOIN LATERAL (
+    SELECT (EXTRACT(EPOCH FROM ((n.date + TIME '07:00') AT TIME ZONE 'Europe/Warsaw')
+                             - (((n.date - 1) + TIME '23:00') AT TIME ZONE 'Europe/Warsaw')) / 60)::int
+           AS n_expected
+) e;
 
 -- Status ostatniego syncu per źródło (garmin_metrics, garmin_activities, miband) —
 -- do pokazania w UI "ostatni refresh"

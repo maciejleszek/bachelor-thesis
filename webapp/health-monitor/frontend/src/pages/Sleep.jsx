@@ -27,8 +27,9 @@ function avg(nums) {
 }
 function hoursMin(min) {
   if (min == null) return null;
-  const h = Math.floor(min / 60);
-  const m = Math.round(min % 60);
+  const total = Math.round(min);
+  const h = Math.floor(total / 60);
+  const m = total % 60;
   return `${h}h ${m}min`;
 }
 
@@ -146,7 +147,7 @@ export default function Sleep() {
             <div className="chart-wrap">
               <div className="card-title">Skład snu — ostatnie {chartData.length} nocy</div>
               <ResponsiveContainer width="100%" height={200}>
-                <BarChart data={chartData} margin={{ top: 4, right: 4, bottom: 0, left: -20 }}>
+                <BarChart data={chartData} margin={{ top: 4, right: 4, bottom: 0, left: 0 }}>
                   <CartesianGrid strokeDasharray="3 3" stroke="var(--border)" />
                   <XAxis dataKey="date" tick={{ fill: "var(--muted)", fontSize: 10 }} />
                   <YAxis tick={{ fill: "var(--muted)", fontSize: 11 }} unit="min" />
